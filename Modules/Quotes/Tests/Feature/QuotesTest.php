@@ -20,6 +20,7 @@ use Modules\Quotes\Filament\Company\Resources\Quotes\Pages\CreateQuote;
 use Modules\Quotes\Filament\Company\Resources\Quotes\Pages\EditQuote;
 use Modules\Quotes\Filament\Company\Resources\Quotes\Pages\ListQuotes;
 use Modules\Quotes\Models\Quote;
+use Modules\Quotes\Services\QuoteService;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\Test;
@@ -861,4 +862,148 @@ class QuotesTest extends AbstractCompanyPanelTestCase
         $this->assertEquals($itemCount, $copy->quoteItems()->count());
     }
     # endregion
+
+    # region item subtotals
+    #[Test]
+    #[Group('crud')]
+    /**
+     * @payload
+     * {
+     *   "quoteItems": [
+     *     {"quantity": 2, "price": 150, "discount": 50},
+     *     {"quantity": 1.333, "price": 9.99, "discount": 0},
+     *     {"quantity": 1, "price": 10, "discount": 25}
+     *   ]
+     * }
+     */
+    public function it_stores_the_discounted_subtotal_of_every_item_on_create(): void
+    {
+        /* Arrange */
+        $this->actingAs($this->user);
+
+        $items = [
+            ['item_name' => 'Design', 'quantity' => 2, 'price' => 150, 'discount' => 50],
+            ['item_name' => 'Hosting', 'quantity' => 1.333, 'price' => 9.99, 'discount' => 0],
+            ['item_name' => 'Free gift', 'quantity' => 1, 'price' => 10, 'discount' => 25],
+        ];
+
+        /* Act */
+        $quote = app(QuoteService::class)->createQuote($this->quotePayload([
+            'quoteItems' => array_map(fn (array $item): array => $item + $this->productKeys(), $items),
+        ]));
+
+        /* Assert */
+        $this->assertSame(
+            ['Design' => '250.0000', 'Hosting' => '13.3200', 'Free gift' => '0.0000'],
+            $quote->quoteItems()->pluck('subtotal', 'item_name')->all()
+        );
+    }
+
+    #[Test]
+    #[Group('crud')]
+    public function it_prints_the_discounted_item_subtotal_on_the_pdf(): void
+    {
+        /* Arrange */
+        $this->actingAs($this->user);
+
+        $service = app(QuoteService::class);
+        $quote   = $service->createQuote($this->quotePayload([
+            'quoteItems' => [
+                ['item_name' => 'Design', 'quantity' => 2, 'price' => 150, 'discount' => 50] + $this->productKeys(),
+            ],
+        ]));
+
+        /* Act */
+        $html = $service->renderHtml($quote->fresh());
+
+        /* Assert */
+        $this->assertMatchesRegularExpression('/<td[^>]*>\s*Design\s*<\/td>.*?<\/tr>/s', $html);
+        preg_match('/<td[^>]*>\s*Design\s*<\/td>.*?<\/tr>/s', $html, $row);
+        preg_match_all('/<td[^>]*>\s*(.*?)\s*<\/td>/s', $row[0], $cells);
+        $this->assertSame(['Design', '2', '150.00', '50.00', '250.00'], $cells[1]);
+    }
+
+    #[Test]
+    #[Group('crud')]
+    public function it_stores_the_item_subtotal_when_creating_through_the_form(): void
+    {
+        /* Arrange */
+        $payload = $this->quotePayload([
+            'quoteItems' => [
+                ['quantity' => 3, 'price' => 40, 'discount' => 20] + $this->productKeys(),
+            ],
+        ]);
+
+        /* Act */
+        $component = Livewire::actingAs($this->user)
+            ->test(CreateQuote::class)
+            ->fillForm($payload)
+            ->call('create');
+
+        /* Assert */
+        $component->assertHasNoFormErrors();
+        $this->assertSame('100.0000', Quote::query()->latest('id')->firstOrFail()->quoteItems()->sole()->subtotal);
+    }
+
+    #[Test]
+    #[Group('crud')]
+    public function it_updates_the_item_subtotal_when_an_item_is_edited(): void
+    {
+        /* Arrange */
+        (new \Modules\Core\Database\Seeders\PermissionsSeeder())->run();
+        (new \Modules\Core\Database\Seeders\RolesSeeder())->run();
+        $this->user->assignRole(\Modules\Core\Enums\UserRole::CUSTOMER_ADMIN->value);
+
+        $quote = Quote::factory()->for($this->company)->create(Arr::except($this->quotePayload(), ['quoteItems']));
+        $item  = $quote->quoteItems()->create([
+            'company_id' => $this->company->id,
+            'item_name'  => 'Design',
+            'quantity'   => 1,
+            'price'      => 100,
+            'discount'   => 0,
+            'subtotal'   => 100,
+        ] + $this->productKeys());
+
+        /* Act */
+        $component = Livewire::actingAs($this->user)
+            ->test(EditQuote::class, ['record' => $quote->id])
+            ->set("data.quoteItems.record-{$item->id}.quantity", 4)
+            ->set("data.quoteItems.record-{$item->id}.discount", 30)
+            ->call('save');
+
+        /* Assert */
+        $component->assertHasNoFormErrors();
+        $item->refresh();
+        $this->assertSame(4.0, (float) $item->quantity);
+        $this->assertSame('370.0000', $item->subtotal);
+    }
+    # endregion
+
+    /** @return array<string, mixed> */
+    private function quotePayload(array $overrides = []): array
+    {
+        return array_replace([
+            'quote_number'     => 'Q-0730',
+            'prospect_id'      => Relation::factory()->for($this->company)->prospect()->create()->id,
+            'numbering_id'     => Numbering::factory()->for($this->company)->state(['type' => NumberingType::QUOTE->value])->create()->id,
+            'quote_status'     => QuoteStatus::DRAFT->value,
+            'quoted_at'        => '2025-05-10',
+            'quote_expires_at' => '2025-06-09',
+            'quoteItems'       => [],
+        ], $overrides);
+    }
+
+    /** @return array{product_id: int, product_unit_id: int} */
+    private function productKeys(): array
+    {
+        $unit    = ProductUnit::factory()->for($this->company)->create();
+        $product = Product::factory()->for($this->company)->create([
+            'category_id'   => ProductCategory::factory()->for($this->company)->create()->id,
+            'unit_id'       => $unit->id,
+            'tax_rate_id'   => TaxRate::factory()->for($this->company)->create()->id,
+            'tax_rate_2_id' => null,
+        ]);
+
+        return ['product_id' => $product->id, 'product_unit_id' => $unit->id];
+    }
 }
