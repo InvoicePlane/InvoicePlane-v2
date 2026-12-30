@@ -74,7 +74,7 @@ class QuoteService extends BaseService
             ]);
 
             foreach ($data['quoteItems'] as $item) {
-                $calculateMySubtotal = $item['quantity'] * $item['price'];
+                $subtotal = max(($item['quantity'] * $item['price']) - (float) ($item['discount'] ?? 0), 0);
 
                 $quote->quoteItems()->create([
                     'company_id'      => $this->getCompanyId(),
@@ -85,6 +85,7 @@ class QuoteService extends BaseService
                     'quantity'        => $item['quantity'],
                     'price'           => $item['price'],
                     'discount'        => $item['discount'] ?? 0,
+                    'subtotal'        => $subtotal,
                     'tax_1'           => $item['tax_1'] ?? 0,
                     'tax_2'           => $item['tax_2'] ?? 0,
                     'tax_total'       => $item['tax_total'] ?? 0,
