@@ -871,7 +871,7 @@ class QuotesTest extends AbstractCompanyPanelTestCase
      * {
      *   "quoteItems": [
      *     {"quantity": 2, "price": 150, "discount": 50},
-     *     {"quantity": 1.5, "price": 99.99, "discount": 0},
+     *     {"quantity": 1.333, "price": 9.99, "discount": 0},
      *     {"quantity": 1, "price": 10, "discount": 25}
      *   ]
      * }
@@ -883,7 +883,7 @@ class QuotesTest extends AbstractCompanyPanelTestCase
 
         $items = [
             ['item_name' => 'Design', 'quantity' => 2, 'price' => 150, 'discount' => 50],
-            ['item_name' => 'Hosting', 'quantity' => 1.5, 'price' => 99.99, 'discount' => 0],
+            ['item_name' => 'Hosting', 'quantity' => 1.333, 'price' => 9.99, 'discount' => 0],
             ['item_name' => 'Free gift', 'quantity' => 1, 'price' => 10, 'discount' => 25],
         ];
 
@@ -894,9 +894,33 @@ class QuotesTest extends AbstractCompanyPanelTestCase
 
         /* Assert */
         $this->assertSame(
-            ['Design' => '250.0000', 'Hosting' => '149.9850', 'Free gift' => '0.0000'],
+            ['Design' => '250.0000', 'Hosting' => '13.3200', 'Free gift' => '0.0000'],
             $quote->quoteItems()->pluck('subtotal', 'item_name')->all()
         );
+    }
+
+    #[Test]
+    #[Group('crud')]
+    public function it_prints_the_discounted_item_subtotal_on_the_pdf(): void
+    {
+        /* Arrange */
+        $this->actingAs($this->user);
+
+        $service = app(QuoteService::class);
+        $quote   = $service->createQuote($this->quotePayload([
+            'quoteItems' => [
+                ['item_name' => 'Design', 'quantity' => 2, 'price' => 150, 'discount' => 50] + $this->productKeys(),
+            ],
+        ]));
+
+        /* Act */
+        $html = $service->renderHtml($quote->fresh());
+
+        /* Assert */
+        $this->assertMatchesRegularExpression('/<td[^>]*>\s*Design\s*<\/td>.*?<\/tr>/s', $html);
+        preg_match('/<td[^>]*>\s*Design\s*<\/td>.*?<\/tr>/s', $html, $row);
+        preg_match_all('/<td[^>]*>\s*(.*?)\s*<\/td>/s', $row[0], $cells);
+        $this->assertSame(['Design', '2', '150.00', '50.00', '250.00'], $cells[1]);
     }
 
     #[Test]
